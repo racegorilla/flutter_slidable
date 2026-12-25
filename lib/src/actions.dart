@@ -25,6 +25,7 @@ class CustomSlidableAction extends StatelessWidget {
     this.autoClose = _kAutoClose,
     this.borderRadius = BorderRadius.zero,
     this.padding,
+    this.alignment,
     required this.onPressed,
     required this.child,
   }) : assert(flex > 0);
@@ -79,6 +80,13 @@ class CustomSlidableAction extends StatelessWidget {
   /// {@endtemplate}
   final EdgeInsets? padding;
 
+  /// {@template slidable.actions.alignment}
+  /// The alignment of the child within the button.
+  ///
+  /// Defaults to [Alignment.center].
+  /// {@endtemplate}
+  final Alignment? alignment;
+
   /// Typically the action's icon or label.
   final Widget child;
 
@@ -94,9 +102,11 @@ class CustomSlidableAction extends StatelessWidget {
       flex: flex,
       child: SizedBox.expand(
         child: OutlinedButton(
-          onPressed: () => _handleTap(context),
+          onPressed: onPressed == null ? null : () => _handleTap(context),
           style: OutlinedButton.styleFrom(
-            padding: padding,
+            padding: padding ?? EdgeInsets.zero,
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             backgroundColor: backgroundColor,
             disabledForegroundColor: effectiveForegroundColor.withValues(
               alpha: 0.38,
@@ -108,7 +118,10 @@ class CustomSlidableAction extends StatelessWidget {
             ),
             side: BorderSide.none,
           ),
-          child: child,
+          child: Align(
+            alignment: alignment ?? Alignment.center,
+            child: child,
+          ),
         ),
       ),
     );
@@ -141,9 +154,12 @@ class SlidableAction extends StatelessWidget {
     required this.onPressed,
     this.icon,
     this.spacing = 4,
+    this.iconSize,
     this.label,
+    this.labelStyle,
     this.borderRadius = BorderRadius.zero,
     this.padding,
+    this.alignment,
   })  : assert(flex > 0),
         assert(icon != null || label != null);
 
@@ -165,6 +181,11 @@ class SlidableAction extends StatelessWidget {
   /// An icon to display above the [label].
   final IconData? icon;
 
+  /// The size of the [icon].
+  ///
+  /// Defaults to the size of the ambient [IconTheme].
+  final double? iconSize;
+
   /// The space between [icon] and [label] if both set.
   ///
   /// Defaults to 4.
@@ -173,11 +194,20 @@ class SlidableAction extends StatelessWidget {
   /// A label to display below the [icon].
   final String? label;
 
-  /// Padding of the OutlinedButton
+  /// The text style of the [label].
+  ///
+  /// It is merged with the ambient [DefaultTextStyle], so only the properties
+  /// that are set override the default ones.
+  final TextStyle? labelStyle;
+
+  /// {@macro slidable.actions.borderRadius}
   final BorderRadius borderRadius;
 
   /// Padding of the OutlinedButton
   final EdgeInsets? padding;
+
+  /// {@macro slidable.actions.alignment}
+  final Alignment? alignment;
 
   @override
   Widget build(BuildContext context) {
@@ -185,7 +215,7 @@ class SlidableAction extends StatelessWidget {
 
     if (icon != null) {
       children.add(
-        Icon(icon),
+        Icon(icon, size: iconSize),
       );
     }
 
@@ -199,6 +229,7 @@ class SlidableAction extends StatelessWidget {
       children.add(
         Text(
           label!,
+          style: labelStyle,
           overflow: TextOverflow.ellipsis,
         ),
       );
@@ -220,6 +251,7 @@ class SlidableAction extends StatelessWidget {
     return CustomSlidableAction(
       borderRadius: borderRadius,
       padding: padding,
+      alignment: alignment,
       onPressed: onPressed,
       autoClose: autoClose,
       backgroundColor: backgroundColor,

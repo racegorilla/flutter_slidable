@@ -1,11 +1,126 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_slidable/src/action_pane_motions.dart';
 import 'package:flutter_slidable/src/actions.dart';
+import 'package:flutter_slidable/src/controller.dart';
+import 'package:flutter_slidable/src/dismissible_pane.dart';
 import 'package:flutter_slidable/src/slidable.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
 
 void main() {
   group('Slidable', () {
+    testWidgets('action pane is clipped to a rectangle by default',
+        (tester) async {
+      const gestureDetectorKey = ValueKey('gesture_detector');
+      const startActionPaneKey = ValueKey('start');
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Slidable(
+            startActionPane: ActionPane(
+              key: startActionPaneKey,
+              motion: const BehindMotion(),
+              children: [
+                SlidableAction(onPressed: (_) {}, icon: Icons.share),
+                SlidableAction(onPressed: (_) {}, icon: Icons.delete),
+              ],
+            ),
+            child: Builder(builder: (context) {
+              return GestureDetector(
+                key: gestureDetectorKey,
+                onTap: () {
+                  Slidable.of(context)!.openStartActionPane();
+                },
+              );
+            }),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(gestureDetectorKey));
+      await tester.pumpAndSettle();
+
+      // The dismissal also builds a ClipRect (with no clipper), so
+      // match only the ClipRect that carries our clipper.
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is ClipRect && w.clipper != null,
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(ClipPath), findsNothing);
+    });
+
+    testWidgets('action pane is clipped by actionPaneShape when set',
+        (tester) async {
+      const gestureDetectorKey = ValueKey('gesture_detector');
+      const startActionPaneKey = ValueKey('start');
+      var tapped = false;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Slidable(
+            actionPaneShape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            startActionPane: ActionPane(
+              key: startActionPaneKey,
+              motion: const BehindMotion(),
+              children: [
+                SlidableAction(
+                  onPressed: (_) {
+                    tapped = true;
+                  },
+                  icon: Icons.share,
+                ),
+                SlidableAction(
+                  onPressed: (_) {
+                    tapped = true;
+                  },
+                  icon: Icons.delete,
+                ),
+              ],
+            ),
+            child: Builder(builder: (context) {
+              return GestureDetector(
+                key: gestureDetectorKey,
+                onTap: () {
+                  Slidable.of(context)!.openStartActionPane();
+                },
+              );
+            }),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(gestureDetectorKey));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ClipPath), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is ClipRect && w.clipper != null,
+        ),
+        findsNothing,
+      );
+
+      // Control: tap inside the revealed strip (left 5% of the pane,
+      // mid-height) — the pane widget is full-size but only the left
+      // extent is revealed, the rest is under the slid tile.
+      final paneRect = tester.getRect(find.byKey(startActionPaneKey));
+      final revealedPoint = paneRect.topLeft +
+          Offset(paneRect.width * 0.05, paneRect.height / 2);
+      await tester.tapAt(revealedPoint);
+      await tester.pump();
+      expect(tapped, isTrue);
+
+      // The top-left corner is inside the pane rect but outside the
+      // 20px rounded shape, so the tap must NOT reach the action.
+      tapped = false;
+      await tester.tapAt(paneRect.topLeft + const Offset(1, 1));
+      await tester.pump();
+      expect(tapped, isFalse);
+    });
+
     testWidgets(
         'child should be able to open the horitzontal start action pane',
         (tester) async {
@@ -355,5 +470,224 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(actionPaneKey), findsOneWidget);
+  });
+
+  testWidgets('controller can be replaced without throwing (#523)',
+      (tester) async {
+    final controllerA = SlidableController(const TestVSync());
+    final controllerB = SlidableController(const TestVSync());
+    addTearDown(controllerA.dispose);
+    addTearDown(controllerB.dispose);
+    const startActionPaneKey = ValueKey('start');
+
+    Widget build(SlidableController? controller) {
+      return Directionality(
+        textDirection: TextDirection.ltr,
+        child: Slidable(
+          controller: controller,
+          startActionPane: ActionPane(
+            key: startActionPaneKey,
+            motion: const BehindMotion(),
+            children: [
+              SlidableAction(onPressed: (_) {}, icon: Icons.share),
+            ],
+          ),
+          child: const SizedBox(width: 200, height: 50),
+        ),
+      );
+    }
+
+    // internal -> A -> B -> internal.
+    await tester.pumpWidget(build(null));
+    await tester.pumpWidget(build(controllerA));
+    expect(tester.takeException(), isNull);
+
+    controllerA.openStartActionPane();
+    await tester.pumpAndSettle();
+    expect(find.byKey(startActionPaneKey), findsOneWidget);
+
+    await tester.pumpWidget(build(controllerB));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(startActionPaneKey), findsNothing);
+
+    controllerB.openStartActionPane();
+    await tester.pumpAndSettle();
+    expect(find.byKey(startActionPaneKey), findsOneWidget);
+
+    controllerB.close();
+    await tester.pumpAndSettle();
+    expect(find.byKey(startActionPaneKey), findsNothing);
+
+    await tester.pumpWidget(build(null));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // The new internal controller is used by the Slidable.
+    final context = tester.element(find.byType(SizedBox));
+    final controller = Slidable.of(context)!;
+    expect(controller, isNot(controllerA));
+    expect(controller, isNot(controllerB));
+    controller.openStartActionPane();
+    await tester.pumpAndSettle();
+    expect(find.byKey(startActionPaneKey), findsOneWidget);
+  });
+
+  testWidgets(
+      'dismiss called from a SlidableAction with autoClose is not cancelled',
+      (tester) async {
+    final controller = SlidableController(const TestVSync());
+    addTearDown(controller.dispose);
+    var dismissed = false;
+
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Slidable(
+          controller: controller,
+          endActionPane: ActionPane(
+            motion: const BehindMotion(),
+            children: [
+              SlidableAction(
+                onPressed: (context) {
+                  Slidable.of(context)!.dismiss(
+                    ResizeRequest(
+                      const Duration(milliseconds: 300),
+                      () => dismissed = true,
+                    ),
+                  );
+                },
+                icon: Icons.delete,
+              ),
+            ],
+          ),
+          child: const SizedBox(width: 200, height: 50),
+        ),
+      ),
+    );
+
+    controller.openEndActionPane();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.delete));
+    await tester.pumpAndSettle();
+
+    expect(dismissed, isTrue);
+  });
+
+  group('onActionPaneChanged', () {
+    Widget build(
+      List<ActionPaneType> logs, {
+      SlidableController? controller,
+      VoidCallback? onDismissed,
+    }) {
+      return Directionality(
+        textDirection: TextDirection.ltr,
+        child: Slidable(
+          key: const ValueKey('slidable'),
+          controller: controller,
+          onActionPaneChanged: logs.add,
+          startActionPane: ActionPane(
+            motion: const BehindMotion(),
+            children: [
+              SlidableAction(onPressed: (_) {}, icon: Icons.share),
+            ],
+          ),
+          endActionPane: ActionPane(
+            motion: const BehindMotion(),
+            dismissible: onDismissed == null
+                ? null
+                : DismissiblePane(onDismissed: onDismissed),
+            children: [
+              SlidableAction(onPressed: (_) {}, icon: Icons.delete),
+            ],
+          ),
+          child: const SizedBox(height: 50),
+        ),
+      );
+    }
+
+    testWidgets('is called once the action pane is opened or closed by a drag',
+        (tester) async {
+      final logs = <ActionPaneType>[];
+      await tester.pumpWidget(build(logs));
+
+      await tester.drag(find.byType(Slidable), const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      expect(logs, [ActionPaneType.end]);
+
+      await tester.drag(find.byType(Slidable), const Offset(300, 0));
+      await tester.pumpAndSettle();
+      expect(logs, [ActionPaneType.end, ActionPaneType.none]);
+    });
+
+    testWidgets('is not called when a drag does not open the action pane',
+        (tester) async {
+      final logs = <ActionPaneType>[];
+      await tester.pumpWidget(build(logs));
+
+      await tester.drag(find.byType(Slidable), const Offset(-100, 0));
+      await tester.pumpAndSettle();
+
+      expect(logs, isEmpty);
+    });
+
+    testWidgets('is called when the controller moves the Slidable',
+        (tester) async {
+      final controller = SlidableController(const TestVSync());
+      addTearDown(controller.dispose);
+      final logs = <ActionPaneType>[];
+      await tester.pumpWidget(build(logs, controller: controller));
+
+      controller.openEndActionPane();
+      await tester.pumpAndSettle();
+      controller.openEndActionPane();
+      await tester.pumpAndSettle();
+      expect(logs, [ActionPaneType.end]);
+
+      controller.close();
+      await tester.pumpAndSettle();
+      controller.openStartActionPane();
+      await tester.pumpAndSettle();
+      expect(logs, [
+        ActionPaneType.end,
+        ActionPaneType.none,
+        ActionPaneType.start,
+      ]);
+    });
+
+    testWidgets('reports the new action pane when dragged from one to another',
+        (tester) async {
+      final controller = SlidableController(const TestVSync());
+      addTearDown(controller.dispose);
+      final logs = <ActionPaneType>[];
+      await tester.pumpWidget(build(logs, controller: controller));
+
+      controller.openStartActionPane();
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(Slidable), const Offset(-800, 0));
+      await tester.pumpAndSettle();
+
+      expect(logs.first, ActionPaneType.start);
+      expect(logs.last, ActionPaneType.end);
+      expect(logs.where((type) => type == ActionPaneType.start), hasLength(1));
+    });
+
+    testWidgets('is not called when the Slidable is dismissed',
+        (tester) async {
+      final logs = <ActionPaneType>[];
+      var dismissed = false;
+      await tester.pumpWidget(build(logs, onDismissed: () => dismissed = true));
+
+      await tester.timedDrag(
+        find.byType(Slidable),
+        const Offset(-700, 0),
+        const Duration(milliseconds: 400),
+      );
+      await tester.pumpAndSettle();
+
+      expect(dismissed, isTrue);
+      expect(logs, isEmpty);
+    });
   });
 }

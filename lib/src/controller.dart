@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 const _defaultMovementDuration = Duration(milliseconds: 200);
 const _defaultCurve = Curves.ease;
+const kDefaultExtentRatio = 0.5;
 
 /// The different kinds of action panes.
 enum ActionPaneType {
@@ -192,11 +193,14 @@ class SlidableController {
   bool get closing => _closing;
   bool _closing = false;
 
-  bool _acceptRatio(double ratio) {
-    return !_closing &&
-        (ratio == 0 ||
-            ((ratio > 0 && enablePositiveActionPane) ||
-                (ratio < 0 && enableNegativeActionPane)));
+  /// Whether this [dismiss()] method has been called and not finished.
+  bool get dismissing => _dismissing;
+  bool _dismissing = false;
+
+  bool _isRatioTowardEnabledPane(double ratio) {
+    return ratio == 0 ||
+        (ratio > 0 && enablePositiveActionPane) ||
+        (ratio < 0 && enableNegativeActionPane);
   }
 
   /// The current ratio of the full size of the [Slidable] that is already
@@ -209,8 +213,16 @@ class SlidableController {
   /// [ActionPaneType.start].
   double get ratio => _animationController.value * direction.value;
   set ratio(double value) {
-    final newRatio = actionPaneConfigurator?.normalizeRatio(value) ?? value;
-    if (_acceptRatio(newRatio) && newRatio != ratio) {
+    if (_closing) {
+      return;
+    }
+    var newRatio = actionPaneConfigurator?.normalizeRatio(value) ?? value;
+    // When dragging past 0 toward a disabled action pane, we stop at 0 instead
+    // of ignoring the value, otherwise the Slidable would not fully close.
+    if (!_isRatioTowardEnabledPane(newRatio)) {
+      newRatio = 0;
+    }
+    if (newRatio != ratio) {
       direction.value = newRatio.sign.toInt();
       _animationController.value = newRatio.abs();
     }
@@ -256,10 +268,17 @@ class SlidableController {
   }
 
   /// Closes the [Slidable].
+  ///
+  /// Does nothing while the [Slidable] is being dismissed, so that closing it
+  /// (for example through the `autoClose` option of an action) does not cancel
+  /// the dismissal.
   Future<void> close({
     Duration duration = _defaultMovementDuration,
     Curve curve = _defaultCurve,
   }) async {
+    if (_dismissing) {
+      return;
+    }
     _closing = true;
     await _animationController.animateBack(
       0,
@@ -275,8 +294,16 @@ class SlidableController {
     Duration duration = _defaultMovementDuration,
     Curve curve = _defaultCurve,
   }) async {
+    final defaultExtentRatio = switch (actionPaneType.value) {
+      ActionPaneType.start => _startActionPaneExtentRatio,
+      ActionPaneType.end => _endActionPaneExtentRatio,
+      ActionPaneType.none => kDefaultExtentRatio,
+    };
+    final extentRatio =
+        actionPaneConfigurator?.extentRatio ?? defaultExtentRatio;
+
     return openTo(
-      actionPaneConfigurator!.extentRatio,
+      extentRatio,
       duration: duration,
       curve: curve,
     );
@@ -321,7 +348,7 @@ class SlidableController {
   /// The [ratio] sign will determine which direction the slidable should open.
   /// ```dart
   ///   controller.openTo(-1); //opens slidable all the way to the left side
-  /// ```  
+  /// ```
   Future<void> openTo(
     double ratio, {
     Duration duration = _defaultMovementDuration,
@@ -351,11 +378,21 @@ class SlidableController {
     Duration duration = _defaultMovementDuration,
     Curve curve = _defaultCurve,
   }) async {
-    await _animationController.animateTo(
-      1,
-      duration: _defaultMovementDuration,
-      curve: curve,
-    );
+    _dismissing = true;
+    try {
+      await _animationController
+          .animateTo(
+            1,
+            duration: duration,
+            curve: curve,
+          )
+          .orCancel;
+    } on TickerCanceled {
+      // Another animation took over, for example a new drag.
+      return;
+    } finally {
+      _dismissing = false;
+    }
     resizeRequest.value = request;
   }
 

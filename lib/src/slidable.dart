@@ -29,6 +29,8 @@ class Slidable extends StatefulWidget {
     this.dragStartBehavior = DragStartBehavior.down,
     this.useTextDirection = true,
     this.preOpenedActionPane = ActionPaneType.none,
+    this.onActionPaneChanged,
+    this.actionPaneShape,
     required this.child,
   });
 
@@ -101,6 +103,28 @@ class Slidable extends StatefulWidget {
   ///  * [DragGestureRecognizer.dragStartBehavior], which gives an example for the different behaviors.
   final DragStartBehavior dragStartBehavior;
 
+  /// Called when this [Slidable] comes to rest with a different action pane
+  /// shown.
+  ///
+  /// The callback receives:
+  ///  * [ActionPaneType.start] or [ActionPaneType.end] when the corresponding
+  ///    action pane has been opened.
+  ///  * [ActionPaneType.none] when this [Slidable] has been closed.
+  ///
+  /// Unlike [SlidableController.actionPaneType], which changes as soon as the
+  /// [Slidable] starts to move, this callback is only called once the movement
+  /// has ended, whether it comes from a gesture or from the controller. It is
+  /// not called when this [Slidable] is dismissed.
+  final ValueChanged<ActionPaneType>? onActionPaneChanged;
+
+  /// The shape used to clip the action panes.
+  ///
+  /// When null, the action panes are clipped to a plain rectangle
+  /// (the default behavior). Set it to the same shape as the tile
+  /// (for example a [RoundedSuperellipseBorder]) so the revealed
+  /// actions are cut by that shape instead of a straight line.
+  final ShapeBorder? actionPaneShape;
+
   /// The widget below this widget in the tree.
   ///
   /// {@macro flutter.widgets.ProxyWidget.child}
@@ -134,10 +158,13 @@ class Slidable extends StatefulWidget {
 
 class _SlidableState extends State<Slidable>
     with TickerProviderStateMixin, AutomaticKeepAliveClientMixin {
-  late final SlidableController controller;
+  late SlidableController controller;
   late Animation<Offset> moveAnimation;
   late bool keepPanesOrder;
   ActionPaneType preOpenedActionPane = ActionPaneType.none;
+
+  // The action pane shown the last time this Slidable came to rest.
+  ActionPaneType settledActionPaneType = ActionPaneType.none;
 
   @override
   bool get wantKeepAlive => !widget.closeOnScroll;
@@ -146,7 +173,9 @@ class _SlidableState extends State<Slidable>
   void initState() {
     super.initState();
     controller = (widget.controller ?? SlidableController(this))
-      ..actionPaneType.addListener(handleActionPanelTypeChanged);
+      ..actionPaneType.addListener(handleActionPanelTypeChanged)
+      ..animation.addStatusListener(handleAnimationStatusChanged);
+    settledActionPaneType = currentActionPaneType;
   }
 
   @override
@@ -163,9 +192,18 @@ class _SlidableState extends State<Slidable>
 
     if (oldWidget.controller != widget.controller) {
       controller.actionPaneType.removeListener(handleActionPanelTypeChanged);
+      controller.animation.removeStatusListener(handleAnimationStatusChanged);
+
+      // We only dispose the controller we created ourselves.
+      if (oldWidget.controller == null) {
+        controller.dispose();
+      }
 
       controller = (widget.controller ?? SlidableController(this))
-        ..actionPaneType.addListener(handleActionPanelTypeChanged);
+        ..actionPaneType.addListener(handleActionPanelTypeChanged)
+        ..animation.addStatusListener(handleAnimationStatusChanged);
+      settledActionPaneType = currentActionPaneType;
+      updateMoveAnimation();
     }
 
     updateIsLeftToRight();
@@ -175,6 +213,7 @@ class _SlidableState extends State<Slidable>
   @override
   void dispose() {
     controller.actionPaneType.removeListener(handleActionPanelTypeChanged);
+    controller.animation.removeStatusListener(handleAnimationStatusChanged);
 
     if (controller != widget.controller) {
       controller.dispose();
@@ -199,6 +238,11 @@ class _SlidableState extends State<Slidable>
           startActionPane != null) {
         controller.ratio = controller.startActionPaneExtentRatio;
       }
+      // Opened without animation, so handleAnimationStatusChanged does not see
+      // it as settled. Record it here so that closing it is reported.
+      if (preOpenedActionPane != ActionPaneType.none) {
+        settledActionPaneType = currentActionPaneType;
+      }
     }
   }
 
@@ -213,6 +257,24 @@ class _SlidableState extends State<Slidable>
     setState(() {
       updateMoveAnimation();
     });
+  }
+
+  ActionPaneType get currentActionPaneType => controller.animation.value == 0
+      ? ActionPaneType.none
+      : controller.actionPaneType.value;
+
+  void handleAnimationStatusChanged(AnimationStatus status) {
+    // We only report the action pane once the Slidable is at rest, and not
+    // when it is dismissed since it will disappear.
+    if (status.isAnimating || controller.dismissing) {
+      return;
+    }
+
+    final actionPaneType = currentActionPaneType;
+    if (actionPaneType != settledActionPaneType) {
+      settledActionPaneType = actionPaneType;
+      widget.onActionPaneChanged?.call(actionPaneType);
+    }
   }
 
   void handleDismissing() {
@@ -272,14 +334,30 @@ class _SlidableState extends State<Slidable>
 
     content = Stack(
       children: <Widget>[
-        if (actionPane != null)
+        if (actionPane case final actionPane?)
           Positioned.fill(
-            child: ClipRect(
-              clipper: _SlidableClipper(
-                axis: widget.direction,
-                controller: controller,
-              ),
-              child: actionPane,
+            // The action pane reads the controller once, so we need to
+            // recreate it when the controller changes.
+            child: KeyedSubtree(
+              key: ObjectKey(controller),
+              child: switch (widget.actionPaneShape) {
+                null => ClipRect(
+                    clipper: _SlidableClipper(
+                      axis: widget.direction,
+                      controller: controller,
+                    ),
+                    child: actionPane,
+                  ),
+                final shape => ClipPath(
+                    clipper: _SlidableShapeClipper(
+                      axis: widget.direction,
+                      controller: controller,
+                      shape: shape,
+                      textDirection: Directionality.of(context),
+                    ),
+                    child: actionPane,
+                  ),
+              },
             ),
           ),
         content,
@@ -369,5 +447,41 @@ class _SlidableClipper extends CustomClipper<Rect> {
   @override
   bool shouldReclip(_SlidableClipper oldClipper) {
     return oldClipper.axis != axis;
+  }
+}
+
+class _SlidableShapeClipper extends CustomClipper<Path> {
+  _SlidableShapeClipper({
+    required this.axis,
+    required this.controller,
+    required this.shape,
+    required this.textDirection,
+  }) : super(reclip: controller.animation);
+
+  final Axis axis;
+  final SlidableController controller;
+  final ShapeBorder shape;
+  final TextDirection textDirection;
+
+  @override
+  Path getClip(Size size) {
+    final shapePath = shape.getOuterPath(
+      Rect.fromLTWH(0, 0, size.width, size.height),
+      textDirection: textDirection,
+    );
+    final double offset = axis == Axis.horizontal
+        ? controller.ratio * size.width
+        : controller.ratio * size.height;
+    final shifted = shapePath.shift(
+      axis == Axis.horizontal ? Offset(offset, 0) : Offset(0, offset),
+    );
+    return Path.combine(PathOperation.difference, shapePath, shifted);
+  }
+
+  @override
+  bool shouldReclip(_SlidableShapeClipper oldClipper) {
+    return oldClipper.axis != axis ||
+        oldClipper.shape != shape ||
+        oldClipper.textDirection != textDirection;
   }
 }
